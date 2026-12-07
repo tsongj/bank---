@@ -1,0 +1,6 @@
+*.apk
+build/
+dist/
+__pycache__/
+*.pyc
+*.db

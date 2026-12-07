@@ -30,6 +30,11 @@ KID_DEFAULT_PIN = "0000"
 VOICE_ENABLED = True
 VOICE_RATE = 180              # 语速，越大越快
 
+# ---- 交易音效（收到 / 扣除金币）----
+# 用 flet_audio 播放内置合成的提示音，安卓 APK 打包时会一并生效。
+SOUND_ENABLED = True
+SOUND_VOLUME = 0.9            # 0.0 ~ 1.0
+
 # ---- 理财（梦想存钱罐）----
 DEFAULT_INTEREST_RATE = 0.05  # 定期到期利率
 DEFAULT_LOCK_DAYS = 14        # 默认锁定期天数

@@ -10,8 +10,10 @@ import flet as ft
 import config
 from database.db import init_db, session_scope
 from services.bank_service import BankService
+from services.lottery_service import LotteryService
 from services.task_service import TaskService
-from views import BG_APP, DANGER, PRIMARY
+from services import sound_service
+from views import BG_APP, DANGER, PRIMARY, install_responsive_dialogs
 from views.bill_history_view import BillHistoryView
 from views.kid_home_view import KidHomeView
 from views.kid_mall_view import KidMallView
@@ -28,6 +30,7 @@ def bootstrap():
         BankService.seed_default_accounts(session)
         BankService.seed_default_wishes(session)
         TaskService.seed_default_rules(session)
+        LotteryService.seed_default_lottery(session)
 
 
 class FamilyBankApp:
@@ -38,6 +41,8 @@ class FamilyBankApp:
         self.selected_kid_id = None    # 家长端选中的孩子
         self.bill_account_id = None    # 账单页查看的账户
         self._tabs = []                # [(标题, 图标, View 类)]
+        self._file_picker = ft.FilePicker()
+        self.page.services.append(self._file_picker)
 
     # ------------------------------------------------------------------ #
     # 生命周期
@@ -49,6 +54,8 @@ class FamilyBankApp:
         p.theme_mode = ft.ThemeMode.LIGHT
         p.bgcolor = BG_APP
         p.padding = 0
+        install_responsive_dialogs(p)
+        sound_service.attach(p)
         self.show_login()
 
     # ------------------------------------------------------------------ #
@@ -134,8 +141,10 @@ class FamilyBankApp:
         self.tab = e.control.selected_index
         self.refresh()
 
-    def switch_tab(self, index: int):
+    def switch_tab(self, index: int, **kwargs):
         self.tab = index
+        for k, v in kwargs.items():
+            setattr(self, f"bill_{k}", v)
         if self.page.navigation_bar is not None:
             self.page.navigation_bar.selected_index = index
         self.refresh()
@@ -152,6 +161,11 @@ class FamilyBankApp:
 
     def _render(self, control):
         self.page.clean()
+        # FilePicker / Audio 都是 Service，必须挂到 page.services 而非 overlay
+        if self._file_picker not in self.page.services:
+            self.page.services.append(self._file_picker)
+        sound_service.attach(self.page)
+
         self.page.add(control)
         self.page.update()
 
@@ -167,6 +181,35 @@ class FamilyBankApp:
             )
         )
 
+    def alert(self, title: str, message: str):
+        """弹出成功/提醒对话框。"""
+        self.page.show_dialog(
+            ft.AlertDialog(
+                title=ft.Text(title, weight=ft.FontWeight.BOLD),
+                content=ft.Text(message),
+                actions=[ft.TextButton("好的", on_click=lambda e: self.page.pop_dialog())],
+            )
+        )
+
+    def export_bytes(self, file_name: str, data: bytes, title: str, done_msg):
+        """把字节数据保存为文件（弹出系统保存框），完成后弹提示。"""
+        async def task():
+            try:
+                path = await self._file_picker.save_file(
+                    dialog_title="选择保存位置",
+                    file_name=file_name,
+                    allowed_extensions=["csv"],
+                    file_type=ft.FilePickerFileType.CUSTOM,
+                    src_bytes=data,
+                )
+            except Exception as exc:
+                self.snack(f"导出失败：{exc}", DANGER)
+                return
+            if path:
+                self.alert(title, done_msg(path))
+
+        self.page.run_task(task)
+
     def ask_pin(self, title: str, expected: str, on_ok):
         """弹出 4 位密码框，校验通过后执行 on_ok。"""
         field = ft.TextField(
@@ -177,7 +220,7 @@ class FamilyBankApp:
             text_align=ft.TextAlign.CENTER,
             autofocus=True,
             label="4 位密码",
-            border_radius=12,
+            border=ft.OutlineInputBorder(border_radius=12),
         )
         error = ft.Text("", size=12, color=DANGER)
 
@@ -210,4 +253,4 @@ def main(page: ft.Page):
 
 if __name__ == "__main__":
     from flet.app import run
-    run(main, view=ft.AppView.WEB_BROWSER)
+    run(main, view=ft.AppView.WEB_BROWSER, port=8550)
