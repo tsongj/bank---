@@ -4,7 +4,7 @@ from database.db import session_scope
 from database.models import TxType, InvestmentRequest, Account
 from services.bank_service import BankError, BankService
 from services.task_service import TaskService
-from . import ACCENT, BLUE, DANGER, MUTED, PRIMARY, card, fmt, money, section
+from . import ACCENT, BLUE, DANGER, MUTED, PRIMARY, card, fmt, money, reject_button, section
 
 class ParentInvestView:
     def __init__(self, app):
@@ -23,8 +23,10 @@ class ParentInvestView:
         content_list = [
             ft.Row([ft.Icon(ft.Icons.ACCOUNT_BALANCE_WALLET, color=PRIMARY, size=28), ft.Text("投资与理财频道", size=20, weight=ft.FontWeight.BOLD)]),
             self._kid_selector(kids, kid),
+            self._welfare_section(kid),
             self._direct_invest_section(kid),
             self._investment_approval_section(),
+            self._loan_section(),
             self._deposit_product_section(),
             self._fund_product_section(),
             self._investment_history_section(kid),
@@ -42,26 +44,47 @@ class ParentInvestView:
         )
 
     def _kid_selector(self, kids, current) -> ft.Control:
-        chips = [
-            ft.Text("查看投资账户：", size=13, color=MUTED),
-            *[
-                ft.TextButton(
-                    k.name,
-                    on_click=lambda e, kid_id=k.id: self._select_kid(kid_id),
-                    style=ft.ButtonStyle(color=PRIMARY if k.id == current.id else MUTED)
-                )
-                for k in kids
-            ],
-        ]
-        return card(
-            ft.Row(
-                [
-                    *chips,
-                    ft.Container(expand=True),
-                    ft.IconButton(ft.Icons.PERSON_ADD_ALT_1, on_click=lambda e: self._add_kid_dlg()),
+        # 顶部行：切换账户（小字）+ 其他孩子按钮（小字）
+        others = [k for k in kids if k.id != current.id]
+        switch_row = ft.Row(
+            [
+                ft.Text("切换账户：", size=12, color=MUTED),
+                *[
+                    ft.TextButton(
+                        content=ft.Text(k.name, size=11, color=BLUE),
+                        on_click=lambda e, kid_id=k.id: self._select_kid(kid_id),
+                        style=ft.ButtonStyle(padding=0),
+                    )
+                    for k in others
                 ],
-                spacing=10,
-                vertical_alignment=ft.CrossAxisAlignment.CENTER
+            ],
+            spacing=5,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+        )
+
+        # 主内容行：当前孩子头像 + 名字（大）
+        main_info = ft.Row(
+            [
+                ft.CircleAvatar(content=ft.Text(current.avatar or "🧒", size=24), bgcolor="#E3F2E8", radius=26),
+                ft.Column(
+                    [
+                        ft.Text(current.name, size=20, weight=ft.FontWeight.BOLD, color=PRIMARY),
+                        ft.Text("当前查看账户", size=11, color=MUTED),
+                    ],
+                    spacing=0,
+                ),
+            ],
+            spacing=12,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+        )
+
+        return card(
+            ft.Column(
+                [
+                    switch_row if len(kids) > 1 else ft.Container(),
+                    main_info,
+                ],
+                spacing=8,
             )
         )
 
@@ -92,13 +115,62 @@ class ParentInvestView:
         self.app.selected_kid_id = kid_id
         self.app.refresh()
 
+    def _welfare_section(self, kid) -> ft.Control:
+        amount = ft.TextField(label="福利金额", value="50", width=120, keyboard_type=ft.KeyboardType.NUMBER, border=ft.OutlineInputBorder(border_radius=12))
+        reason = ft.TextField(label="福利事由", hint_text="如：生日红包、过节奖励", expand=True, border=ft.OutlineInputBorder(border_radius=12))
+        currency = ft.Dropdown(
+            options=[ft.dropdown.Option("cny", "人民币"), ft.dropdown.Option("coin", "金币")],
+            value="cny",
+            width=145,
+            border=ft.OutlineInputBorder(border_radius=12)
+        )
+
+        def submit(e):
+            try:
+                amt = float(amount.value or 0)
+                if amt <= 0: raise ValueError
+                BankService.welfare(kid.id, amt, reason.value or "福利发放", self.app.current.name, currency.value)
+                self.app.alert("发放成功", f"已成功为 {kid.name} 发放福利 {amt} {currency.value}")
+                self.app.refresh()
+            except ValueError:
+                self.app.snack("请输入有效金额", DANGER)
+            except BankError as exc:
+                self.app.snack(str(exc), DANGER)
+
+        def confirm(e):
+            def do_confirm(ev):
+                self.app.page.pop_dialog()
+                submit(ev)
+
+            self.app.page.show_dialog(
+                ft.AlertDialog(
+                    title=ft.Text("确认发放福利"),
+                    content=ft.Text(f"确认给 {kid.name} 发放福利吗？"),
+                    actions=[
+                        ft.TextButton("取消", on_click=lambda e: self.app.page.pop_dialog()),
+                        ft.FilledButton("确认", on_click=do_confirm),
+                    ],
+                )
+            )
+
+        return ft.Column([
+            section(f"为 {kid.name} 发放福利 (计入福利账户)"),
+            card(
+                ft.Column([
+                    ft.Row([currency, amount], spacing=10),
+                    reason,
+                    ft.FilledButton("发放福利", icon=ft.Icons.CARD_GIFTCARD, on_click=confirm, expand=True, style=ft.ButtonStyle(bgcolor=BLUE))
+                ], spacing=12)
+            )
+        ], spacing=10)
+
     def _direct_invest_section(self, kid) -> ft.Control:
         amount = ft.TextField(label="投资金额", value="100", width=120, keyboard_type=ft.KeyboardType.NUMBER, border_radius=12)
         purpose = ft.TextField(label="投资用途", hint_text="如：钢琴课、乐高、书本", expand=True, border_radius=12)
         currency = ft.Dropdown(
             options=[ft.dropdown.Option("cny", "人民币"), ft.dropdown.Option("coin", "金币")],
             value="cny",
-            width=100,
+            width=145,
             border_radius=12
         )
 
@@ -107,19 +179,36 @@ class ParentInvestView:
                 amt = float(amount.value or 0)
                 if amt <= 0: raise ValueError
                 BankService.direct_invest(kid.id, amt, purpose.value, currency.value, self.app.current.name)
-                self.app.snack(f"已成功为 {kid.name} 注入投资", PRIMARY)
+                self.app.alert("投资成功", f"已成功为 {kid.name} 注入投资 {amt} {currency.value}")
                 self.app.refresh()
             except ValueError:
                 self.app.snack("请输入有效金额", DANGER)
             except BankError as exc:
                 self.app.snack(str(exc), DANGER)
 
+        def confirm(e):
+            def do_confirm(ev):
+                self.app.page.pop_dialog()
+                submit(ev)
+
+            self.app.page.show_dialog(
+                ft.AlertDialog(
+                    title=ft.Text("确认投资"),
+                    content=ft.Text(f"确认给 {kid.name} 投资吗？"),
+                    actions=[
+                        ft.TextButton("取消", on_click=lambda e: self.app.page.pop_dialog()),
+                        ft.FilledButton("确认", on_click=do_confirm),
+                    ],
+                )
+            )
+
         return ft.Column([
             section(f"为 {kid.name} 增加投资"),
             card(
                 ft.Column([
-                    ft.Row([currency, amount, purpose], spacing=10),
-                    ft.FilledButton("确认投入", icon=ft.Icons.ADD_CIRCLE, on_click=submit, expand=True)
+                    ft.Row([currency, amount], spacing=10),
+                    purpose,
+                    ft.FilledButton("投资", icon=ft.Icons.ADD_CIRCLE, on_click=confirm, expand=True)
                 ], spacing=12)
             )
         ], spacing=10)
@@ -144,12 +233,19 @@ class ParentInvestView:
                         ft.Text(req.purpose, size=11, color=MUTED),
                     ],
                     spacing=2,
+                    expand=True,
                 ),
-                ft.Container(expand=True),
-                ft.TextButton("驳回", on_click=lambda e: self._reject_investment(req.id)),
-                ft.FilledButton("批准投资", on_click=lambda e: self._approve_investment(req.id)),
+                ft.Column(
+                    [
+                        ft.FilledButton("批准投资", on_click=lambda e: self._approve_investment(req.id)),
+                        reject_button(lambda e: self._reject_investment(req.id)),
+                    ],
+                    spacing=6,
+                    horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                ),
             ],
-            spacing=6,
+            spacing=8,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
         )
 
     def _approve_investment(self, request_id: int):
@@ -157,16 +253,229 @@ class ParentInvestView:
 
     def _do_approve_investment(self, request_id: int):
         BankService.approve_investment_request(request_id, self.app.current.name)
-        self.app.snack("投资已批准", PRIMARY)
+        self.app.alert("批准成功", "该笔投资申请已通过并入账")
         self.app.refresh()
 
     def _reject_investment(self, request_id: int):
-        with session_scope() as s:
-            req = s.get(InvestmentRequest, request_id)
-            if req:
-                req.status = "rejected"
-        self.app.snack("已驳回申请", ACCENT)
+        try:
+            BankService.reject_investment_request(request_id)
+            self.app.snack("已驳回申请", ACCENT)
+            self.app.refresh()
+        except Exception as e:
+            self.app.snack(f"操作失败: {str(e)}", DANGER)
+
+    # ------------------------------------------------------------------ #
+    # 贷款（审批放款 / 审批还款）
+    # ------------------------------------------------------------------ #
+    def _loan_section(self) -> ft.Control:
+        kids = TaskService.list_kids()
+
+        debt_rows = []
+        for k in kids:
+            debt = BankService.get_loan_debt(k.id)
+            limit = round(max(0, k.credit_score or 0) * 10, 2)
+            debt_rows.append(
+                ft.Row(
+                    [
+                        ft.Text(k.avatar or "🧒", size=16),
+                        ft.Column(
+                            [
+                                ft.Text(k.name, size=13),
+                                ft.Text(f"授信额度 ¥{limit:.2f}", size=11, color=BLUE),
+                            ],
+                            spacing=0,
+                            expand=True,
+                        ),
+                        ft.Text(
+                            f"负债 ¥{debt:.2f}",
+                            size=13,
+                            weight=ft.FontWeight.BOLD,
+                            color=DANGER if debt > 0 else MUTED,
+                        ),
+                        ft.TextButton(
+                            "提升授信额度",
+                            icon=ft.Icons.ADD_CARD,
+                            on_click=lambda e, kid=k: self._raise_limit_dlg(kid),
+                        ),
+                    ],
+                    spacing=8,
+                )
+            )
+        if not debt_rows:
+            debt_rows = [ft.Text("暂无孩子账户", size=12, color=MUTED)]
+
+        blocks = [
+            card(
+                ft.Column(
+                    [
+                        ft.Text("各账户负债概览（贷款计入孩子负债）", size=12, color=MUTED),
+                        *debt_rows,
+                    ],
+                    spacing=8,
+                )
+            )
+        ]
+
+        pending = BankService.list_loan_requests(status="pending")
+        if pending:
+            blocks.append(
+                card(ft.Column([self._loan_approval_row(r) for r in pending], spacing=10))
+            )
+        else:
+            blocks.append(card(ft.Text("暂无待审批的贷款 / 还款申请", size=13, color=MUTED)))
+
+        return ft.Column([section(f"贷款（待审批 {len(pending)}）"), *blocks], spacing=10)
+
+    def _loan_approval_row(self, req) -> ft.Control:
+        kid = BankService.get_account(req.account_id)
+        kind = "申请贷款" if req.request_type == "borrow" else "申请还款"
+        unit = "元" if req.currency == "cny" else "金币"
+        icon = "🏦" if req.request_type == "borrow" else "💵"
+        action = "审批放款" if req.request_type == "borrow" else "审批还款"
+        return ft.Row(
+            [
+                ft.Text(icon, size=18),
+                ft.Column(
+                    [
+                        ft.Text(f"{kid.name} · {kind} {req.amount:g} {unit}", size=14, weight=ft.FontWeight.W_600),
+                        ft.Text(f"{req.purpose} · {req.created_at.strftime('%m-%d %H:%M')}", size=11, color=MUTED),
+                    ],
+                    spacing=2,
+                    expand=True,
+                ),
+                ft.Column(
+                    [
+                        ft.FilledButton(action, icon=ft.Icons.PAYMENTS, on_click=lambda e: self._approve_loan(req)),
+                        reject_button(lambda e: self._reject_loan(req.id)),
+                    ],
+                    spacing=6,
+                    horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                ),
+            ],
+            spacing=8,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+        )
+
+    def _approve_loan(self, req):
+        """自动弹出「付款账户 + 付款金额」，确认发放后再走密码验证。"""
+        kid = BankService.get_account(req.account_id)
+        if req.currency == "cny":
+            acct_name = "央行人民币账户"
+            bal_txt = f"¥ {self.app.current.cny_balance:.2f}"
+        else:
+            acct_name = "央行金币账户"
+            bal_txt = f"{self.app.current.balance:g} 币"
+        unit = "元" if req.currency == "cny" else "金币"
+        kind = "贷款放款" if req.request_type == "borrow" else "贷款还款"
+
+        amount = ft.TextField(
+            label="付款金额", value=f"{req.amount:g}", width=180,
+            keyboard_type=ft.KeyboardType.NUMBER, border=ft.OutlineInputBorder(border_radius=12),
+        )
+
+        def confirm(e):
+            try:
+                amt = float(amount.value or 0)
+                if amt <= 0:
+                    raise ValueError
+            except ValueError:
+                self.app.snack("请输入有效金额", DANGER)
+                return
+            self.app.page.pop_dialog()
+            self.app.ask_pin("家长密码验证", self.app.current.pin, lambda: self._do_approve_loan(req.id, amt))
+
+        self.app.page.show_dialog(
+            ft.AlertDialog(
+                title=ft.Text(f"{kind}确认"),
+                content=ft.Column(
+                    [
+                        ft.Text(f"借款人：{kid.name}", size=13),
+                        ft.Row(
+                            [
+                                ft.Text("付款账户：", size=13, color=MUTED),
+                                ft.Text(acct_name, size=13, weight=ft.FontWeight.W_600),
+                                ft.Text(f"（余额 {bal_txt}）", size=12, color=MUTED),
+                            ],
+                            spacing=4,
+                        ),
+                        ft.Row([ft.Text("付款金额：", size=13, color=MUTED), amount], spacing=4),
+                        ft.Text(f"用途：{req.purpose}（{unit}）", size=12, color=MUTED),
+                    ],
+                    tight=True,
+                    spacing=12,
+                    width=300,
+                ),
+                actions=[
+                    ft.TextButton("取消", on_click=lambda e: self.app.page.pop_dialog()),
+                    ft.FilledButton("确认发放", icon=ft.Icons.CHECK, on_click=confirm),
+                ],
+            )
+        )
+
+    def _do_approve_loan(self, request_id: int, payment_amount: float):
+        try:
+            BankService.approve_loan_request(request_id, self.app.current.name, payment_amount)
+        except BankError as exc:
+            self.app.snack(str(exc), DANGER)
+            return
+        self.app.alert("发放成功", "该笔贷款 / 还款申请已通过并完成记账，孩子端已同步更新。")
         self.app.refresh()
+
+    def _reject_loan(self, request_id: int):
+        try:
+            BankService.reject_loan_request(request_id)
+            self.app.snack("已驳回该贷款申请", ACCENT)
+            self.app.refresh()
+        except Exception as e:
+            self.app.snack(f"操作失败: {str(e)}", DANGER)
+
+    def _raise_limit_dlg(self, kid):
+        """提升授信额度：与孩子端一致（授信额度 = 征信分 × 10），通过增加征信分实现。"""
+        cur_limit = round(max(0, kid.credit_score or 0) * 10, 2)
+        amount = ft.TextField(
+            label="提升额度 (元)",
+            value="100",
+            hint_text="请输入 10 的倍数",
+            keyboard_type=ft.KeyboardType.NUMBER,
+            border=ft.OutlineInputBorder(border_radius=12),
+        )
+
+        def submit(e):
+            try:
+                delta = float(amount.value or 0)
+                if delta <= 0:
+                    raise ValueError
+            except ValueError:
+                self.app.snack("请输入有效提升额度", DANGER)
+                return
+            try:
+                new_limit = BankService.raise_credit_limit(kid.id, delta)
+            except BankError as exc:
+                self.app.snack(str(exc), DANGER)
+                return
+            self.app.page.pop_dialog()
+            self.app.alert("提升成功", f"{kid.name} 的授信额度已提升至 ¥{new_limit:.2f}")
+            self.app.refresh()
+
+        self.app.page.show_dialog(
+            ft.AlertDialog(
+                title=ft.Text(f"提升 {kid.name} 的授信额度"),
+                content=ft.Column(
+                    [
+                        ft.Text(f"当前授信额度：¥{cur_limit:.2f}", size=13, color=MUTED),
+                        ft.Text("提升额度将同步增加征信分（每 10 元 = 1 分）", size=11, color=MUTED),
+                        amount,
+                    ],
+                    tight=True,
+                    spacing=12,
+                    width=300,
+                ),
+                actions=[
+                    ft.TextButton("取消", on_click=lambda e: self.app.page.pop_dialog()),
+                    ft.FilledButton("确认提升", icon=ft.Icons.ADD_CARD, on_click=submit),
+                ],
+            )
+        )
 
     def _deposit_product_section(self) -> ft.Control:
         products = BankService.list_deposit_products(only_enabled=False)
@@ -266,19 +575,42 @@ class ParentInvestView:
         self.app.page.show_dialog(dlg)
 
     def _investment_history_section(self, kid) -> ft.Control:
-        invests = BankService.list_investments(account_id=kid.id)
+        invests = BankService.list_investments()  # 全部孩子的投资记录
         if not invests:
             return ft.Container()
-        
+
+        names = {k.id: k.name for k in TaskService.list_kids()}
+
         def inv_row(inv):
             unit = "元" if inv.currency == "cny" else "金币"
+            owner = names.get(inv.account_id, "—")
             return ft.Row([
                 ft.Text(inv.invested_at.strftime("%Y-%m-%d"), size=11, color=MUTED),
+                ft.Text(owner, size=12, weight=ft.FontWeight.W_600, color=BLUE, width=46),
                 ft.Text(inv.purpose, size=13, expand=True),
-                ft.Text(f"+{inv.amount}{unit}", weight=ft.FontWeight.BOLD, color=PRIMARY)
+                ft.Text(f"+{inv.amount:g}{unit}", weight=ft.FontWeight.BOLD, color=PRIMARY),
+            ], spacing=8)
+
+        total_cny = sum(i.amount for i in invests if i.currency == "cny")
+        total_coin = sum(i.amount for i in invests if i.currency != "cny")
+        total_bits = []
+        if total_cny:
+            total_bits.append(f"¥{total_cny:g}")
+        if total_coin:
+            total_bits.append(f"{total_coin:g} 金币")
+        total_text = " / ".join(total_bits) or "—"
+
+        rows = [inv_row(i) for i in invests]
+        rows.append(ft.Divider(height=1, color=ft.Colors.BLACK_12))
+        rows.append(
+            ft.Row([
+                ft.Container(expand=True),
+                ft.Text("合计：", size=13, color=MUTED),
+                ft.Text(total_text, size=14, weight=ft.FontWeight.BOLD, color=PRIMARY),
             ])
+        )
 
         return ft.Column([
-            section(f"{kid.name} 的投资记录"),
-            card(ft.Column([inv_row(i) for i in invests], spacing=10))
+            section(f"全部投资记录（共 {len(invests)} 笔）"),
+            card(ft.Column(rows, spacing=10)),
         ], spacing=10)

@@ -25,6 +25,69 @@ DEFAULT_RULES = [
     ("熬夜不肯睡觉", "🌙", -8, "bad"),
 ]
 
+# 学习激励规则库：默认给一条「斑马英语 2 个金币」，家长可自行增删。
+DEFAULT_STUDY_RULES = [
+    ("斑马英语", "🦓", 2, "study"),
+]
+
+# 常用图标词库：家长录入任务名称时，按关键词自动匹配一个 emoji 图标。
+# 顺序即优先级，命中越靠前越优先。
+ICON_KEYWORDS = [
+    (("作业", "功课", "写作业", "学习"), "📚"),
+    (("阅读", "看书", "读书", "绘本"), "📖"),
+    (("睡觉", "上床", "早睡", "作息"), "🛏️"),
+    (("起床", "早起"), "⏰"),
+    (("刷牙", "洗脸", "洗漱"), "🦷"),
+    (("洗澡", "沐浴"), "🛁"),
+    (("玩具", "整理", "收拾", "收纳"), "🧸"),
+    (("家务", "打扫", "扫地", "擦桌", "拖地"), "🧹"),
+    (("洗碗", "餐具"), "🍽️"),
+    (("做饭", "煮饭", "烹饪", "下厨"), "🍳"),
+    (("吃饭", "用餐", "不挑食", "光盘"), "🍚"),
+    (("喝水", "饮水"), "🥤"),
+    (("运动", "锻炼", "跑步"), "🏃"),
+    (("跳绳",), "🤸"),
+    (("游泳",), "🏊"),
+    (("篮球",), "🏀"),
+    (("足球",), "⚽"),
+    (("乒乓",), "🏓"),
+    (("骑车", "自行车"), "🚲"),
+    (("画画", "绘画", "美术"), "🎨"),
+    (("钢琴", "弹琴"), "🎹"),
+    (("唱歌", "音乐", "唱"), "🎤"),
+    (("跳舞", "舞蹈"), "💃"),
+    (("书法", "写字", "练字"), "✍️"),
+    (("数学", "算数", "口算"), "➗"),
+    (("英语", "单词"), "🔤"),
+    (("科学", "实验"), "🔬"),
+    (("手工", "折纸"), "✂️"),
+    (("拼图", "积木", "乐高"), "🧩"),
+    (("礼貌", "谢谢", "问好", "打招呼"), "🙇"),
+    (("分享", "帮助", "帮忙", "互助"), "🤝"),
+    (("诚实", "不说谎", "守信"), "✅"),
+    (("守时", "准时"), "⏱️"),
+    (("发脾气", "生气", "闹脾气"), "😡"),
+    (("打架", "动手"), "🥊"),
+    (("脏话", "骂人"), "🤬"),
+    (("拖延", "磨蹭", "拖拉"), "⏳"),
+    (("熬夜",), "🌙"),
+    (("手机", "电视", "游戏", "平板"), "📱"),
+    (("乱扔", "乱放", "邋遢"), "🗑️"),
+    (("撒谎", "说谎"), "🚫"),
+    (("省钱", "存钱", "理财"), "🏦"),
+    (("零花钱", "攒钱", "花钱"), "💰"),
+    (("上课", "课堂", "培训"), "🏫"),
+    (("遛狗", "宠物", "喂狗", "狗"), "🐶"),
+    (("浇花", "植物", "种花"), "🌱"),
+    (("喂鱼", "养鱼", "动物"), "🐟"),
+    (("洗手", "卫生", "干净"), "🧼"),
+    (("护眼", "眼睛", "眼保健操"), "👀"),
+    (("早餐",), "🥣"),
+    (("水果",), "🍎"),
+    (("牛奶",), "🥛"),
+    (("微笑", "开心", "好心情"), "😊"),
+]
+
 
 class TaskService:
     # ------------------------------------------------------------------ #
@@ -32,10 +95,24 @@ class TaskService:
     # ------------------------------------------------------------------ #
     @staticmethod
     def seed_default_rules(session):
-        if session.query(TaskRule).count() > 0:
-            return
-        for title, icon, amount, category in DEFAULT_RULES:
-            session.add(TaskRule(title=title, icon=icon, amount=amount, category=category))
+        if session.query(TaskRule).count() == 0:
+            for title, icon, amount, category in DEFAULT_RULES:
+                session.add(TaskRule(title=title, icon=icon, amount=amount, category=category))
+        # 学习激励规则库单独幂等补种：老库升级后也能自动补上默认内容。
+        if session.query(TaskRule).filter(TaskRule.category == "study").count() == 0:
+            for title, icon, amount, category in DEFAULT_STUDY_RULES:
+                session.add(TaskRule(title=title, icon=icon, amount=amount, category=category))
+
+    @staticmethod
+    def guess_icon(title: str) -> str:
+        """根据任务名称的关键词，猜一个合适的 emoji 图标；无匹配返回空串。"""
+        text = (title or "").strip()
+        if not text:
+            return ""
+        for keywords, emoji in ICON_KEYWORDS:
+            if any(k in text for k in keywords):
+                return emoji
+        return ""
 
     @staticmethod
     def list_rules(only_enabled: bool = True, category: str | None = None):

@@ -35,6 +35,8 @@ class Account(Base):
     pin = Column(String(64), default=config.KID_DEFAULT_PIN)    # 登录/审批密码
     balance = Column(Float, default=0.0)                        # 成长币缓存余额
     cny_balance = Column(Float, default=0.0)                    # 人民币钱包（结汇所得/家长存入）
+    welfare_balance = Column(Float, default=0.0)                # 福利账户余额
+    loan_balance = Column(Float, default=0.0)                   # 贷款账户余额（投资款）
     real_balance = Column(Float, default=0.0)                   # 真实世界账户（人民币）
     credit_score = Column(Integer, default=config.INIT_CREDIT_SCORE)  # 征信分
     overdraft = Column(Boolean, default=False)                  # 是否处于透支状态
@@ -73,6 +75,7 @@ class Transaction(Base):
     account_id = Column(Integer, ForeignKey("account.id"), nullable=False)
     amount = Column(Float, nullable=False)               # 正=存入，负=支出
     currency = Column(String(16), default="coin")        # coin 金币 / cny 人民币
+    sub_account = Column(String(16), default="main")     # main / loan / welfare
     balance_after = Column(Float, nullable=False)        # 交易后余额快照
     type = Column(String(16), nullable=False)            # 见 TxType
     reason = Column(String(128), default="")             # 变动原因
@@ -103,10 +106,13 @@ class TxType:
     FUND_SELL = "fund_sell"  # 赎回理财
     WITHDRAW_REAL = "withdraw_real"  # 取款到真实账户
     INJECTION = "injection"  # 央行投放货币
+    WELFARE = "welfare"      # 福利发放
+    LOAN = "loan"            # 贷款/投资
+    LOTTERY = "lottery"      # 抽奖支出
 
 
 class TaskRule(Base):
-    """奖惩规则库：3-8 岁预设习惯任务，家长可增删改。"""
+    """规则库：奖励 / 惩罚 / 学习激励三类习惯任务，家长可增删改。"""
 
     __tablename__ = "task_rule"
 
@@ -114,7 +120,7 @@ class TaskRule(Base):
     title = Column(String(64), nullable=False)       # 如“按时完成作业”
     icon = Column(String(16), default="⭐")           # 图标（emoji）
     amount = Column(Float, nullable=False)           # 正=奖励，负=处罚
-    category = Column(String(16), default="good")    # good 好习惯 / bad 坏习惯
+    category = Column(String(16), default="good")    # good 奖励 / bad 惩罚 / study 学习激励
     enabled = Column(Boolean, default=True)
 
     def __repr__(self) -> str:
@@ -356,6 +362,39 @@ class InvestmentRequest(Base):
         return f"<InvestReq {self.amount}{unit} {self.status}>"
 
 
+class LoanRequest(Base):
+    """贷款 / 还款申请：孩子发起，家长审批后放款或核销负债。
+
+    模拟真实银行贷款：
+    - request_type="borrow" 申请贷款：家长审批放款，款项打入孩子主账户，
+      同时在孩子「贷款账户」记一笔负债（loan_balance 变负）。
+    - request_type="repay"  申请还款：家长审批后从孩子主账户扣款，
+      贷款账户负债相应减少（loan_balance 回升）。
+    """
+
+    __tablename__ = "loan_request"
+
+    id = Column(Integer, primary_key=True)
+    account_id = Column(Integer, ForeignKey("account.id"), nullable=False)
+    request_type = Column(String(16), default="borrow")   # borrow 申请贷款 / repay 申请还款
+    amount = Column(Float, nullable=False)
+    currency = Column(String(16), default="cny")          # cny 人民币 / coin 金币
+    purpose = Column(String(128), default="")             # 贷款用途 / 还款备注
+    term_days = Column(Integer, default=30)               # 贷款期限（天）
+    interest_rate = Column(Float, default=0.0)            # 约定年化利率（简单利息）
+    status = Column(String(16), default="pending")        # pending/approved/rejected
+    created_at = Column(DateTime, default=datetime.now)
+    reviewed_at = Column(DateTime, nullable=True)
+    due_at = Column(DateTime, nullable=True)              # 应还日期（放款时确定）
+
+    account = relationship("Account")
+
+    def __repr__(self) -> str:
+        unit = "元" if self.currency == "cny" else "金币"
+        kind = "贷款" if self.request_type == "borrow" else "还款"
+        return f"<LoanReq {kind} {self.amount}{unit} {self.status}>"
+
+
 class FundProduct(Base):
     """理财产品：家长发行，包含净值波动。"""
 
@@ -403,3 +442,36 @@ class FundNavHistory(Base):
 
     def __repr__(self) -> str:
         return f"<NavHist fund={self.fund_id} NAV={self.nav}>"
+
+
+class LotteryItem(Base):
+    """抽奖奖项：家长可配置奖励/处罚内容及概率。
+
+    probability 为 0~1 之间的浮点数，所有 enabled 项概率之和应为 1。
+    若家长修改某一项概率，其余项按比例自动调节使总和为 1。
+    """
+
+    __tablename__ = "lottery_item"
+
+    id = Column(Integer, primary_key=True)
+    title = Column(String(64), nullable=False)        # 奖项名称，如“奖励 10 币”
+    icon = Column(String(16), default="🎁")           # 图标 emoji
+    amount = Column(Float, default=0.0)               # 金额，正=奖励，负=处罚
+    category = Column(String(16), default="reward")   # reward 奖励 / penalty 处罚
+    probability = Column(Float, default=0.0)          # 0~1
+    enabled = Column(Boolean, default=True)
+
+    def __repr__(self) -> str:
+        return f"<Lottery {self.title} {self.amount:+g} P={self.probability:.0%}>"
+
+
+class SystemConfig(Base):
+    """系统配置表：存储全局动态参数（如抽奖单价）。"""
+
+    __tablename__ = "system_config"
+
+    key = Column(String(64), primary_key=True)
+    value = Column(String(256), nullable=False)
+
+    def __repr__(self) -> str:
+        return f"<Config {self.key}={self.value}>"

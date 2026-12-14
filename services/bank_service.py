@@ -21,6 +21,7 @@ from database.models import (
     DepositProduct,
     InvestmentRequest,
     Investment,
+    LoanRequest,
     FundProduct,
     FundHolding,
     FundNavHistory,
@@ -154,12 +155,18 @@ class BankService:
             return round(float(total), 2)
 
     @staticmethod
-    def list_transactions(account_id: int, limit: int = 100):
+    def list_transactions(account_id: int, limit: int = 100, sub_account: str | None = None, start_date: datetime | None = None, end_date: datetime | None = None):
         with session_scope() as s:
+            q = s.query(Transaction).filter(Transaction.account_id == account_id)
+            if sub_account:
+                q = q.filter(Transaction.sub_account == sub_account)
+            if start_date:
+                q = q.filter(Transaction.created_at >= start_date)
+            if end_date:
+                q = q.filter(Transaction.created_at <= end_date)
+                
             return (
-                s.query(Transaction)
-                .filter(Transaction.account_id == account_id)
-                .order_by(Transaction.created_at.desc(), Transaction.id.desc())
+                q.order_by(Transaction.created_at.desc(), Transaction.id.desc())
                 .limit(limit)
                 .all()
             )
@@ -186,30 +193,41 @@ class BankService:
     # 内部：写一笔流水（唯一的余额入口）
     # ------------------------------------------------------------------ #
     @staticmethod
-    def _apply(session, account, amount, tx_type, reason, operator, allow_overdraft, currency="coin"):
-        if currency == "coin":
-            new_balance = round(account.balance + amount, 2)
-            if new_balance < 0 and not allow_overdraft:
-                raise BankError("金币余额不足，本笔交易无法完成")
-            account.balance = new_balance
+    def _apply(session, account, amount, tx_type, reason, operator, allow_overdraft, currency="coin", sub_account="main"):
+        if sub_account == "main":
+            if currency == "coin":
+                new_balance = round(account.balance + amount, 2)
+                if new_balance < 0 and not allow_overdraft:
+                    raise BankError("金币余额不足，本笔交易无法完成")
+                account.balance = new_balance
+            else:
+                new_balance = round(account.cny_balance + amount, 2)
+                if new_balance < 0 and not allow_overdraft:
+                    raise BankError("人民币余额不足，本笔交易无法完成")
+                account.cny_balance = new_balance
+        elif sub_account == "welfare":
+            new_balance = round(account.welfare_balance + amount, 2)
+            account.welfare_balance = new_balance
+        elif sub_account == "loan":
+            new_balance = round(account.loan_balance + amount, 2)
+            account.loan_balance = new_balance
         else:
-            new_balance = round(account.cny_balance + amount, 2)
-            if new_balance < 0 and not allow_overdraft:
-                raise BankError("人民币余额不足，本笔交易无法完成")
-            account.cny_balance = new_balance
+            new_balance = 0 # 应该不会发生
 
-        was_overdraft = bool(account.overdraft)
-        if currency == "coin" and new_balance < 0:
-            account.overdraft = True
-            if not was_overdraft:
-                account.credit_score = max(0, account.credit_score - config.CREDIT_PENALTY)
-        elif currency == "coin":
-            account.overdraft = False
+        if sub_account == "main":
+            was_overdraft = bool(account.overdraft)
+            if currency == "coin" and new_balance < 0:
+                account.overdraft = True
+                if not was_overdraft:
+                    account.credit_score = max(0, account.credit_score - config.CREDIT_PENALTY)
+            elif currency == "coin":
+                account.overdraft = False
 
         tx = Transaction(
             account_id=account.id,
             amount=amount,
             currency=currency,
+            sub_account=sub_account,
             balance_after=new_balance,
             type=tx_type,
             reason=reason,
@@ -223,7 +241,7 @@ class BankService:
     # 对外的交易操作（各自管理会话，返回流水 id）
     # ------------------------------------------------------------------ #
     @classmethod
-    def reward(cls, account_id: int, amount: float, reason: str, operator_name: str, currency: str = "coin") -> int:
+    def reward(cls, account_id: int, amount: float, reason: str, operator_name: str, currency: str = "coin", sub_account: str = "main") -> int:
         """存款/奖励（从爸爸账户支出，入账到孩子）。"""
         amount = abs(float(amount))
         with session_scope() as s:
@@ -231,17 +249,35 @@ class BankService:
             parent = s.query(Account).filter(Account.role == "parent").first()
             
             # 孩子入账
-            tx = cls._apply(s, acc, amount, TxType.REWARD, reason, operator_name, allow_overdraft=True, currency=currency)
+            tx = cls._apply(s, acc, amount, TxType.REWARD, reason, operator_name, allow_overdraft=True, currency=currency, sub_account=sub_account)
             # 爸爸支出（回流逻辑）
             if parent:
-                cls._apply(s, parent, -amount, TxType.REWARD, f"奖励支出({acc.name}): {reason}", "系统", True, currency=currency)
+                cls._apply(s, parent, -amount, TxType.REWARD, f"奖励支出({acc.name}): {reason}", "系统", True, currency=currency, sub_account="main")
             
             tx_id = tx.id
         voice_service.announce(amount, reason)
         return tx_id
 
     @classmethod
-    def penalty(cls, account_id: int, amount: float, reason: str, operator_name: str, currency: str = "coin") -> int:
+    def welfare(cls, account_id: int, amount: float, reason: str, operator_name: str, currency: str = "coin") -> int:
+        """发放福利（计入福利账户）。"""
+        amount = abs(float(amount))
+        with session_scope() as s:
+            acc = s.get(Account, account_id)
+            parent = s.query(Account).filter(Account.role == "parent").first()
+            
+            # 孩子福利入账
+            tx = cls._apply(s, acc, amount, TxType.WELFARE, reason, operator_name, allow_overdraft=True, currency=currency, sub_account="welfare")
+            # 爸爸支出
+            if parent:
+                cls._apply(s, parent, -amount, TxType.WELFARE, f"福利支出({acc.name}): {reason}", "系统", True, currency=currency, sub_account="main")
+            
+            tx_id = tx.id
+        voice_service.announce(amount, reason)
+        return tx_id
+
+    @classmethod
+    def penalty(cls, account_id: int, amount: float, reason: str, operator_name: str, currency: str = "coin", tx_type: str = TxType.PENALTY) -> int:
         """扣款/处罚（从孩子扣除，回流到爸爸账户）。"""
         amount = abs(float(amount))
         with session_scope() as s:
@@ -249,10 +285,10 @@ class BankService:
             parent = s.query(Account).filter(Account.role == "parent").first()
             
             # 孩子扣款
-            tx = cls._apply(s, acc, -amount, TxType.PENALTY, reason, operator_name, allow_overdraft=True, currency=currency)
+            tx = cls._apply(s, acc, -amount, tx_type, reason, operator_name, allow_overdraft=True, currency=currency)
             # 爸爸回流
             if parent:
-                cls._apply(s, parent, amount, TxType.PENALTY, f"违规回流({acc.name}): {reason}", "系统", True, currency=currency)
+                cls._apply(s, parent, amount, tx_type, f"扣款回流({acc.name}): {reason}", "系统", True, currency=currency)
             
             tx_id = tx.id
         voice_service.announce(-amount, reason)
@@ -419,13 +455,24 @@ class BankService:
                 req.reviewed_at = datetime.now()
                 
                 acc = s.get(Account, req.account_id)
-                # 投资金根据币种进入相应账户
-                if req.currency == "cny":
-                    acc.cny_balance += req.amount
-                else:
-                    acc.balance += req.amount
+                parent = s.query(Account).filter(Account.role == "parent").first()
+
+                # 1. 孩子入账 (计入贷款账户，流水显示负数)
+                cls._apply(
+                    s, acc, -req.amount, TxType.LOAN, 
+                    f"收到投资(贷款): {req.purpose}", reviewer, 
+                    allow_overdraft=True, currency=req.currency, sub_account="loan"
+                )
+
+                # 2. 爸爸支出 (通过 _apply 记录流水)
+                if parent:
+                    cls._apply(
+                        s, parent, -req.amount, TxType.REWARD, 
+                        f"投资支出({acc.name}): {req.purpose}", reviewer, 
+                        True, currency=req.currency, sub_account="main"
+                    )
                 
-                # 记录投资记录
+                # 3. 记录投资记录 (单独的投资统计表)
                 s.add(Investment(
                     account_id=acc.id, 
                     amount=req.amount, 
@@ -437,6 +484,15 @@ class BankService:
                 voice_service.announce(req.amount, f"收到投资{unit}")
 
     @classmethod
+    def reject_investment_request(cls, request_id: int):
+        """驳回投资申请。"""
+        with session_scope() as s:
+            req = s.get(InvestmentRequest, request_id)
+            if req:
+                req.status = "rejected"
+                req.reviewed_at = datetime.now()
+
+    @classmethod
     def direct_invest(cls, account_id: int, amount: float, purpose: str, currency: str, operator: str):
         """家长直接对孩子进行投资。"""
         with session_scope() as s:
@@ -444,11 +500,24 @@ class BankService:
             if not acc:
                 raise BankError("账户不存在")
             
-            if currency == "cny":
-                acc.cny_balance += amount
-            else:
-                acc.balance += amount
+            parent = s.query(Account).filter(Account.role == "parent").first()
+
+            # 1. 孩子入账 (计入贷款账户，流水显示负数)
+            cls._apply(
+                s, acc, -amount, TxType.LOAN, 
+                f"收到直接投资(贷款): {purpose}", operator, 
+                allow_overdraft=True, currency=currency, sub_account="loan"
+            )
+
+            # 2. 爸爸支出
+            if parent:
+                cls._apply(
+                    s, parent, -amount, TxType.REWARD, 
+                    f"投资支出({acc.name}): {purpose}", operator, 
+                    True, currency=currency, sub_account="main"
+                )
             
+            # 3. 记录投资记录
             s.add(Investment(
                 account_id=acc.id,
                 amount=amount,
@@ -469,6 +538,148 @@ class BankService:
             if account_id:
                 q = q.filter_by(account_id=account_id)
             return q.order_by(Investment.invested_at.desc()).all()
+
+    # ------------------------------------------------------------------ #
+    # 贷款 (Loan)：申请 -> 家长审批放款 / 申请还款 -> 家长审批核销
+    # ------------------------------------------------------------------ #
+    @staticmethod
+    def submit_loan_request(account_id: int, request_type: str, amount: float,
+                            currency: str = "cny", purpose: str = "",
+                            term_days: int = 30, interest_rate: float = 0.0) -> int:
+        """孩子提交贷款 / 还款申请（pending，等家长审批）。"""
+        amount = float(amount)
+        if amount <= 0:
+            raise BankError("申请金额需大于 0")
+        if request_type not in ("borrow", "repay"):
+            raise BankError("申请类型无效")
+        with session_scope() as s:
+            req = LoanRequest(
+                account_id=account_id,
+                request_type=request_type,
+                amount=round(amount, 2),
+                currency=currency,
+                purpose=purpose or ("申请贷款" if request_type == "borrow" else "申请还款"),
+                term_days=int(term_days or 30),
+                interest_rate=float(interest_rate or 0.0),
+            )
+            s.add(req)
+            s.flush()
+            return req.id
+
+    @staticmethod
+    def list_loan_requests(status: str = "pending", account_id: int = None, request_type: str = None):
+        with session_scope() as s:
+            q = s.query(LoanRequest)
+            if status:
+                q = q.filter(LoanRequest.status == status)
+            if account_id is not None:
+                q = q.filter(LoanRequest.account_id == account_id)
+            if request_type:
+                q = q.filter(LoanRequest.request_type == request_type)
+            return q.order_by(LoanRequest.created_at.desc()).all()
+
+    @staticmethod
+    def get_loan_request(request_id: int):
+        with session_scope() as s:
+            return s.get(LoanRequest, request_id)
+
+    @staticmethod
+    def get_loan_debt(account_id: int) -> float:
+        """返回当前贷款负债（loan_balance 为负表示欠款，取绝对值返回正数）。"""
+        with session_scope() as s:
+            acc = s.get(Account, account_id)
+            if not acc:
+                return 0.0
+            return round(abs(min(acc.loan_balance or 0.0, 0.0)), 2)
+
+    @staticmethod
+    def raise_credit_limit(account_id: int, delta_limit: float) -> float:
+        """提升授信额度（与孩子端一致：授信额度 = 征信分 × 10）。
+
+        通过增加征信分来提升可贷额度，返回提升后的授信额度。
+        """
+        with session_scope() as s:
+            acc = s.get(Account, account_id)
+            if acc is None:
+                raise BankError("账户不存在")
+            delta_score = int(round(float(delta_limit) / 10))
+            if delta_score <= 0:
+                raise BankError("提升额度需至少 10")
+            acc.credit_score = max(0, (acc.credit_score or 0) + delta_score)
+            return round(acc.credit_score * 10, 2)
+
+    @classmethod
+    def approve_loan_request(cls, request_id: int, reviewer: str = "家长", payment_amount: float = None):
+        """审批通过：申请贷款则放款，申请还款则核销负债。
+
+        payment_amount 可由家长在审批弹窗中调整（实际发放 / 实收金额）。
+        """
+        with session_scope() as s:
+            req = s.get(LoanRequest, request_id)
+            if req is None or req.status != "pending":
+                raise BankError("该申请不存在或已处理")
+
+            amount = float(payment_amount) if payment_amount else float(req.amount)
+            amount = abs(round(amount, 2))
+            if amount <= 0:
+                raise BankError("金额需大于 0")
+
+            acc = s.get(Account, req.account_id)
+            parent = s.query(Account).filter(Account.role == "parent").first()
+            is_borrow = req.request_type == "borrow"
+
+            if is_borrow:
+                # 放款：孩子主账户入账（可支配），贷款账户记负债，家长支出
+                cls._apply(
+                    s, acc, amount, TxType.LOAN,
+                    f"贷款放款: {req.purpose}", reviewer,
+                    allow_overdraft=True, currency=req.currency, sub_account="main",
+                )
+                cls._apply(
+                    s, acc, -amount, TxType.LOAN,
+                    f"贷款负债: {req.purpose}", reviewer,
+                    allow_overdraft=True, currency=req.currency, sub_account="loan",
+                )
+                if parent:
+                    cls._apply(
+                        s, parent, -amount, TxType.LOAN,
+                        f"贷款支出({acc.name}): {req.purpose}", reviewer,
+                        True, currency=req.currency, sub_account="main",
+                    )
+                req.due_at = datetime.now() + timedelta(days=req.term_days or 30)
+            else:
+                # 还款：孩子主账户扣款（余额不足则报错），贷款账户负债减少，家长收回
+                cls._apply(
+                    s, acc, -amount, TxType.LOAN,
+                    f"归还贷款: {req.purpose}", reviewer,
+                    allow_overdraft=False, currency=req.currency, sub_account="main",
+                )
+                cls._apply(
+                    s, acc, amount, TxType.LOAN,
+                    f"偿还欠款: {req.purpose}", reviewer,
+                    allow_overdraft=True, currency=req.currency, sub_account="loan",
+                )
+                if parent:
+                    cls._apply(
+                        s, parent, amount, TxType.LOAN,
+                        f"收到还款({acc.name}): {req.purpose}", reviewer,
+                        True, currency=req.currency, sub_account="main",
+                    )
+
+            req.amount = amount
+            req.status = "approved"
+            req.reviewed_at = datetime.now()
+            unit = "元" if req.currency == "cny" else "金币"
+
+        voice_service.announce(amount, f"贷款{'放款' if is_borrow else '还款'}{unit}")
+
+    @classmethod
+    def reject_loan_request(cls, request_id: int, reviewer: str = "家长"):
+        with session_scope() as s:
+            req = s.get(LoanRequest, request_id)
+            if req and req.status == "pending":
+                req.status = "rejected"
+                req.reviewed_at = datetime.now()
 
     # ------------------------------------------------------------------ #
     # 理财产品 (Fund)
@@ -577,7 +788,8 @@ class BankService:
                 pin=pin,
                 card_no=card_no,
                 balance=0.0,
-                cny_balance=0.0
+                cny_balance=0.0,
+                credit_score=config.INIT_CREDIT_SCORE
             )
             s.add(acc)
 

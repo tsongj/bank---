@@ -13,7 +13,7 @@ from services.bank_service import BankService
 from services.lottery_service import LotteryService
 from services.task_service import TaskService
 from services import sound_service
-from views import BG_APP, DANGER, PRIMARY, install_responsive_dialogs
+from views import BG_APP, DANGER, PRIMARY, install_responsive_dialogs, tight_button_style
 from views.bill_history_view import BillHistoryView
 from views.kid_home_view import KidHomeView
 from views.kid_mall_view import KidMallView
@@ -21,6 +21,7 @@ from views.login_view import LoginView
 from views.parent_admin_view import ParentAdminView
 from views.parent_invest_view import ParentInvestView
 from views.kid_fund_view import KidFundView
+from views.settings_view import SettingsView
 
 
 def bootstrap():
@@ -50,7 +51,14 @@ class FamilyBankApp:
     def start(self):
         p = self.page
         p.title = config.APP_TITLE
-        p.theme = ft.Theme(color_scheme_seed=PRIMARY)
+        p.theme = ft.Theme(
+            color_scheme_seed=PRIMARY,
+            # 全软件按钮统一「紧贴文字」样式：缩小内边距 + 紧凑密度
+            button_theme=ft.ButtonTheme(style=tight_button_style()),
+            filled_button_theme=ft.FilledButtonTheme(style=tight_button_style()),
+            outlined_button_theme=ft.OutlinedButtonTheme(style=tight_button_style()),
+            text_button_theme=ft.TextButtonTheme(style=tight_button_style()),
+        )
         p.theme_mode = ft.ThemeMode.LIGHT
         p.bgcolor = BG_APP
         p.padding = 0
@@ -93,11 +101,13 @@ class FamilyBankApp:
                 ("家庭理财", ft.Icons.ACCOUNT_BALANCE_WALLET, KidFundView),
                 ("心愿超市", ft.Icons.STORE, KidMallView),
                 ("电子账单", ft.Icons.RECEIPT_LONG, BillHistoryView),
+                ("设置", ft.Icons.SETTINGS, SettingsView),
             ]
         return [
             ("管理台", ft.Icons.WALLET, ParentAdminView),
             ("投资理财", ft.Icons.ACCOUNT_BALANCE_WALLET, ParentInvestView),
             ("电子账单", ft.Icons.RECEIPT_LONG, BillHistoryView),
+            ("设置", ft.Icons.SETTINGS, SettingsView),
         ]
 
     def _build_shell(self):
